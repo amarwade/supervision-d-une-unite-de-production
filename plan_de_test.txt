@@ -1,0 +1,172 @@
+================================================================
+PLAN DE TEST — Supervision graphique
+Réseaux industriels et supervision — EILCO ING1
+================================================================
+
+Légende : [OK] = réussi   [KO] = échoué   [NA] = non testé
+
+
+TEST 1 — Connexion Modbus TCP
+------------------------------
+Action           : Lancer supervision avec simulateur ouvert
+Résultat attendu : Connexion établie, "● CONNECTÉ" affiché
+Résultat obtenu  : [OK]
+Observation      : Message CONNECTÉ vert affiché immédiatement
+                   dans l'entête dès le lancement
+
+
+TEST 2 — Lecture des phases
+----------------------------
+Action           : Observer le cycle complet du simulateur
+Résultat attendu : Phase affichée correcte à chaque transition
+Résultat obtenu  : [OK]
+Observation      : Transitions détectées en moins d'1 seconde
+                   ARRET -> REMPLISSAGE/MELANGE -> EMBOUTEILLAGE
+
+
+TEST 3 — Lecture du niveau
+---------------------------
+Action           : Comparer jauge avec le simulateur
+Résultat attendu : Jauge cohérente avec le niveau affiché
+Résultat obtenu  : [OK]
+Observation      : Valeurs identiques entre supervision et
+                   automate simulé. Code couleur : orange < 75%,
+                   jaune < 90%, rouge >= 90%
+
+
+TEST 4 — Lecture des pompes
+----------------------------
+Action           : Observer les phases du cycle
+Résultat attendu : P1+P2 ON en remplissage, P3 ON en embouteillage
+Résultat obtenu  : [OK]
+Observation      : Cercles pompes passent au vert (ON),
+                   tuyaux s'allument en bleu quand actifs
+
+
+TEST 5 — Commande démarrage
+-----------------------------
+Action           : Appuyer sur M (clavier) ou bouton Démarrer
+Résultat attendu : Le cycle démarre
+Résultat obtenu  : [OK]
+Observation      : Phase passe à REMPLISSAGE/MELANGE,
+                   P1 et P2 s'allument, niveau commence à monter
+
+
+TEST 6 — Arrêt d'urgence
+--------------------------
+Action           : Appuyer sur A (clavier) ou bouton Arrêt URG.
+Résultat attendu : Système s'arrête, alarme affichée
+Résultat obtenu  : [OK]
+Observation      : Phase passe à ARRET_URGENCE,
+                   alarme ARRET_URGENCE apparaît en rouge,
+                   toutes les pompes passent à OFF
+
+
+TEST 7 — Reset arrêt
+---------------------
+Action           : Appuyer sur R (clavier) ou bouton Reset
+Résultat attendu : Système réinitialisé, ne redémarre PAS seul
+Résultat obtenu  : [OK]
+Observation      : Phase revient à ARRET, alarme disparaît.
+                   Le cycle ne redémarre pas automatiquement,
+                   il faut appuyer sur M pour relancer.
+
+
+TEST 8 — Modification débit valide
+------------------------------------
+Action           : Saisir 250 pour D1 via bouton ou touche 1
+Résultat attendu : Débit modifié, valeur mise à jour
+Résultat obtenu  : [OK]
+Observation      : Bouton D1 affiche D1:250, variable Modbus
+                   DEBIT_1 = 250 confirmée dans le panneau
+
+
+TEST 9 — Modification débit invalide
+--------------------------------------
+Action           : Saisir -10, 700, abc successivement
+Résultat attendu : Valeurs refusées, messages d'erreur affichés
+Résultat obtenu  : [OK]
+Observation      :
+  -10  -> "Valeur -10 refusée : doit être >= 0"
+  700  -> "Valeur 700 refusée : doit être <= 500"
+  abc  -> "Valeur 'abc' invalide : doit être un entier"
+
+
+TEST 10 — Perte de communication
+----------------------------------
+Action           : Fermer le simulateur pendant supervision active
+Résultat attendu : Alarme affichée, programme toujours actif
+Résultat obtenu  : [OK]
+Observation      : "● DÉCONNECTÉ" en rouge, phase
+                   COMMUNICATION_PERDUE, alarme affichée,
+                   boutons grisés, message "Commandes bloquées",
+                   bouton "Reconnecter" apparaît.
+                   La supervision ne plante pas.
+
+
+TEST 11 — Reconnexion automatique
+-----------------------------------
+Action           : Relancer le simulateur après déconnexion
+Résultat attendu : Supervision se reconnecte sans intervention
+Résultat obtenu  : [OK]
+Observation      : Retour à "● CONNECTÉ" automatiquement,
+                   phase ARRET, alarme disparaît,
+                   boutons réactivés, bouton Reconnecter disparaît
+
+
+TEST 12 — Reconnexion manuelle
+--------------------------------
+Action           : Appuyer sur C ou bouton Reconnecter
+Résultat attendu : Tentative de reconnexion déclenchée
+Résultat obtenu  : [OK]
+Observation      : Reconnexion forcée sans attendre
+                   la reconnexion automatique
+
+
+TEST 13 — Historique CSV
+--------------------------
+Action           : Laisser tourner 20 secondes
+Résultat attendu : Fichier CSV créé et rempli (~20 lignes)
+Résultat obtenu  : [OK]
+Observation      : Fichier nommé historique_YYYY-MM-DD_HHhMM.csv
+                   créé au démarrage. 1 ligne/seconde.
+                   Toutes les colonnes correctement remplies.
+                   Un nouveau fichier est créé à chaque lancement
+                   (pas d'écrasement).
+
+
+TEST 14 — Alarme niveau bloqué
+--------------------------------
+Action           : Simulé via test_alarmes.py (niveau fixe 5s)
+Résultat attendu : Alarme déclenchée après 5 secondes
+Résultat obtenu  : [OK]
+Observation      : t+0s à t+4s : pas d'alarme
+                   t+5s : ALM_NIVEAU_BLOQUE déclenchée
+                   Alarme absente si le niveau varie normalement
+
+
+TEST 15 — Compteur de cycles
+------------------------------
+Action           : Laisser tourner 2 cycles complets
+Résultat attendu : Compteur incrémente à chaque REMPLISSAGE
+Résultat obtenu  : [OK]
+Observation      : "Cycles : 1" après le premier remplissage,
+                   "Cycles : 2" après le second
+
+
+TEST 16 — Horodatage
+----------------------
+Action           : Observer l'entête pendant 1 minute
+Résultat attendu : Heure mise à jour en temps réel
+Résultat obtenu  : [OK]
+Observation      : Format DD/MM/YYYY HH:MM:SS mis à jour
+                   à chaque rafraîchissement (30 FPS)
+
+
+RÉSUMÉ
+------
+Tests réussis    : 16 / 16
+Tests échoués    :  0 / 16
+Tests non testés :  0 / 16
+
+================================================================

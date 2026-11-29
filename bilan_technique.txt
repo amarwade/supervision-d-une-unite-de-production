@@ -1,0 +1,119 @@
+================================================================
+BILAN TECHNIQUE — Supervision graphique
+Réseaux industriels et supervision — EILCO ING1
+================================================================
+
+ARCHITECTURE LOGICIELLE
+------------------------
+Le projet suit une architecture en couches séparées, organisée
+dans un package Python (dossier src/) :
+
+  constantes.py
+    Centralise toutes les adresses Modbus (coils et registres),
+    les limites du procédé (0-500 pour les débits, 0-10000 pour
+    le niveau) et les constantes de phase. Modifier une adresse
+    ici suffit pour tout le programme.
+
+  modbus_client.py
+    Seul fichier à utiliser pyModbusTCP. Expose 6 fonctions :
+    connecter, lire_bit, lire_registre, ecrire_bit,
+    ecrire_registre, tenter_reconnexion.
+    Retourne None (lecture) ou False (écriture) en cas d'erreur.
+    La variable _communication_ok est mise à jour à chaque appel.
+
+  etat_procede.py
+    Construit un dictionnaire d'état complet à partir des
+    lectures Modbus. Contient determiner_phase() avec 7 règles
+    de priorité, et valider_debit() qui retourne un tuple
+    (bool, résultat) sans lever d'exception.
+
+  alarmes.py
+    7 fonctions d'alarme indépendantes appelées par
+    verifier_alarmes(). L'alarme temporelle utilise time.time()
+    pour mesurer la durée sans bloquer la boucle principale.
+
+  historique.py
+    GestionnaireHistorique vérifie l'intervalle écoulé à chaque
+    appel (non bloquant). Le fichier est nommé avec la date et
+    l'heure pour ne jamais écraser un historique existant.
+
+  supervision_graphique.py
+    Interface pygame découpée en fonctions de dessin indépendantes.
+    Un thread dédié lit l'état Modbus toutes les 500ms.
+    Le thread principal gère l'affichage à 30 FPS et les
+    événements clavier/souris. Synchronisation via Lock().
+
+
+CHOIX DE L'INTERFACE
+--------------------
+pygame a été choisi car le simulateur fourni l'utilise déjà,
+ce qui évite d'installer une bibliothèque supplémentaire.
+
+L'interface est découpée en 4 panneaux principaux :
+  - Schéma du procédé (gauche) : réservoirs, tuyaux, pompes,
+    cuve avec niveau animé et code couleur
+  - Variables Modbus (centre-haut) : 12 variables en temps réel,
+    coils en vert/rouge, registres en blanc
+  - Commandes opérateur (centre-bas) : 4 boutons principaux,
+    3 boutons débits avec boîte de saisie validée
+  - Alarmes (droite) : liste des alarmes actives avec statut
+
+Améliorations implémentées :
+  - Horodatage et compteur de cycles dans l'entête
+  - CSV non écrasé (nom unique avec date/heure)
+  - Bouton de reconnexion manuelle visible en mode dégradé
+
+
+ALARMES IMPLÉMENTÉES
+--------------------
+  1. COMMUNICATION_PERDUE      lecture Modbus échouée
+  2. ARRET_URGENCE             FORC_ARR = 1
+  3. DEUX_PHASES_SIMULTANEES   SUP_CYC_R ET SUP_CYC_V = 1
+  4. NIVEAU_HORS_PLAGE         niveau < 0 ou > 10000
+  5. DEBIT_HORS_PLAGE          un débit < 0 ou > 500
+  6. POMPE_INCOHERENTE         état pompe différent de la phase
+  7. NIVEAU_BLOQUE             variation < 50 pendant 5 secondes
+                               (alarme temporelle)
+
+
+STRATÉGIE DE GESTION DES ERREURS
+---------------------------------
+  - Chaque fonction Modbus est entourée d'un try/except
+  - Retour None ou False en cas d'erreur, jamais d'exception
+  - En mode dégradé : boutons grisés, commandes bloquées,
+    message "Commandes bloquées", bouton reconnexion visible
+  - Reconnexion automatique via auto_open=True de pyModbusTCP
+  - Reconnexion manuelle via touche C ou bouton dédié
+
+
+DIFFICULTÉS RENCONTRÉES
+------------------------
+  1. Threading pygame + Modbus
+     La lecture Modbus et l'affichage pygame tournent dans des
+     threads séparés. Un threading.Lock() protège _etat_courant
+     contre les accès concurrents.
+
+  2. Reset et redémarrage automatique
+     Après un arrêt d'urgence, le reset renvoyait FORC_ARR=False
+     mais FORC_MAR restait à 1, ce qui redémarrait le cycle
+     automatiquement. Solution : remettre FORC_MAR=False avant
+     d'écrire FORC_ARR=False.
+
+  3. Pavé numérique non reconnu
+     pygame.K_1 ne couvre pas le pavé numérique. Ajout de
+     pygame.K_KP1/2/3 pour couvrir les deux types de clavier.
+
+  4. Chevauchement P3 / texte niveau
+     La pompe P3 et le texte "Niveau brut" se chevauchaient.
+     Résolu en décalant P3 plus bas dans le schéma.
+
+
+AMÉLIORATIONS POSSIBLES
+------------------------
+  - Graphique du niveau en temps réel (courbe 60 secondes)
+  - Journal d'événements horodaté dans l'interface
+  - Seuils d'alarme configurables depuis l'interface
+  - Authentification opérateur (login/mot de passe)
+  - Export PDF du rapport d'historique
+  - Interface web (Flask) pour accès distant sur réseau local
+================================================================
