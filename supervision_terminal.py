@@ -49,7 +49,7 @@ def afficher_etat(etat):
 
     # Communication
     if etat.get("communication_ok"):
-        print("  [COMM]  ✓ Modbus TCP connecté sur 127.0.0.1:9502")
+        print(f"  [COMM]  ✓ Modbus TCP connecté sur {mb.adresse_serveur()}")
     else:
         print("  [COMM]  ✗ COMMUNICATION PERDUE")
 
@@ -186,7 +186,7 @@ def main():
     global _running
 
     print("\n[Supervision Terminal — démarrage]\n")
-    print("  Connexion au serveur Modbus TCP 127.0.0.1:9502...")
+    print(f"  Connexion au serveur Modbus TCP {mb.adresse_serveur()}...")
 
     ok = mb.connecter()
     if not ok:

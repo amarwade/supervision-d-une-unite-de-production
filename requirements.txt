@@ -1,0 +1,2 @@
+pygame>=2.5
+pyModbusTCP>=0.3,<0.4

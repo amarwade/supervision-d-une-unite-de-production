@@ -1,0 +1,9 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# Historiques générés à chaque lancement de la supervision
+historique/
+historique*.csv
