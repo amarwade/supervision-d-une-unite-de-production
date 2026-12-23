@@ -6,6 +6,19 @@ Application Python de supervision industrielle pour une unité simulée de produ
 
 Projet réalisé dans le cadre du cours **Réseaux industriels et supervision — EILCO ING1**. L'automate simulé (`automate_jus_visuel.py`) est fourni par le sujet et n'est pas modifié.
 
+## Aperçu
+
+![Phase de remplissage, cuve à 52 %](docs/captures/remplissage.webp)
+<p align="center"><sub>Phase de remplissage, cuve à 52 %</sub></p>
+
+<table>
+<tr>
+<td width="33%" valign="top"><a href="docs/captures/arret-urgence.webp"><img src="docs/captures/arret-urgence.webp" alt="Arrêt d'urgence : alarme à acquitter et journal des événements" width="100%"></a><br><sub>Arrêt d'urgence : alarme à acquitter et journal des événements</sub></td>
+<td width="33%" valign="top"><a href="docs/captures/embouteillage.webp"><img src="docs/captures/embouteillage.webp" alt="Phase d'embouteillage" width="100%"></a><br><sub>Phase d'embouteillage</sub></td>
+<td width="33%" valign="top"><a href="docs/captures/automate.webp"><img src="docs/captures/automate.webp" alt="Automate simulé côté serveur Modbus" width="100%"></a><br><sub>Automate simulé côté serveur Modbus</sub></td>
+</tr>
+</table>
+
 ## Fonctionnalités
 
 - Interface opérateur temps réel : phases, pompes, tuyaux, niveau de cuve et variables Modbus
