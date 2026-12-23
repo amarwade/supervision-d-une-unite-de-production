@@ -14,19 +14,16 @@ from datetime import datetime
 
 from src import modbus_client as mb
 from src.etat_procede import lire_etat, valider_debit
-from src.alarmes import verifier_alarmes, reinitialiser_alarmes
+from src.alarmes import verifier_alarmes, reinitialiser_alarmes, GestionnaireAlarmes, libelle
 from src.historique import GestionnaireHistorique
 from src.constantes import (
     FORC_MAR, FORC_ARR,
     DEBIT_1, DEBIT_2, DEBIT_3,
+    DEBIT_MIN, DEBIT_MAX,
     NIVEAU_MAX,
     PHASE_ARRET, PHASE_REMPLISSAGE, PHASE_EMBOUTEILLAGE,
     PHASE_ARRET_URGENCE, PHASE_INCOHERENT, PHASE_COMM_PERDUE
 )
-
-def nom_fichier_historique():
-    """Génère un nom de fichier unique avec la date et l'heure."""
-    return f"historique_{datetime.now().strftime('%Y-%m-%d_%Hh%M')}.csv"
 
 pygame.init()
 pygame.font.init()
@@ -89,12 +86,16 @@ _verrou          = threading.Lock()
 _running         = True
 _compteur_cycles = 0
 _phase_precedente= ""
+_alarmes         = GestionnaireAlarmes()
+_message         = None   # (texte, succès, instant) : retour de la dernière commande
+DUREE_MESSAGE    = 6.0
 
 def thread_modbus(gh):
     global _etat_courant, _running, _compteur_cycles, _phase_precedente
     while _running:
         etat = lire_etat()
         etat["alarmes"] = verifier_alarmes(etat)
+        _alarmes.mettre_a_jour(etat["alarmes"])
 
         phase = etat.get("phase", "")
         if phase == PHASE_REMPLISSAGE and _phase_precedente != PHASE_REMPLISSAGE:
@@ -157,7 +158,7 @@ def draw_entete(surf, etat):
 
     texte(surf, "Supervision — Unité de production de jus",
           24, 14, FG, C_ACCENT)
-    texte(surf, "Serveur Modbus TCP : 127.0.0.1:9502",
+    texte(surf, f"Serveur Modbus TCP : {mb.adresse_serveur()}",
           24, 44, FM, C_GRIS)
 
     # Horodatage + compteur cycles
@@ -368,7 +369,7 @@ def draw_commandes(surf, etat, boutons):
                      (zone.x+10, zone.y+142),
                      (zone.right-10, zone.y+142), 1)
 
-    texte(surf, "Modifier les débits (0 – 500) :",
+    texte(surf, f"Modifier les débits ({DEBIT_MIN} – {DEBIT_MAX}) :",
           zone.x+14, zone.y+152, FT, C_GRIS)
 
     dw  = 82
@@ -389,14 +390,20 @@ def draw_commandes(surf, etat, boutons):
     boutons["debit2"] = b_d2
     boutons["debit3"] = b_d3
 
-    texte(surf, "Clavier : M  A  R  1  2  3  Q",
-          zone.x+14, zone.y+218, FT2, C_GRIS_FONCE)
+    # Retour de la dernière commande, sinon rappel des raccourcis
+    if _message and time.time() - _message[2] < DUREE_MESSAGE:
+        txt, ok, _ = _message
+        texte(surf, tronquer(("OK  " if ok else "ÉCHEC  ") + txt, FT, zone.w-28),
+              zone.x+14, zone.y+218, FT, C_ACCENT2 if ok else C_ROUGE)
+    else:
+        texte(surf, "Clavier : M  A  R  K  1  2  3  C  Q",
+              zone.x+14, zone.y+218, FT2, C_GRIS_FONCE)
 
     if not comm:
         b_rec = pygame.Rect(zone.x+10, zone.y+240, zone.w-20, 30)
         pygame.draw.rect(surf, (40, 20, 60), b_rec, border_radius=5)
         pygame.draw.rect(surf, C_ROUGE, b_rec, width=1, border_radius=5)
-        texte(surf, "↺  Reconnecter", b_rec.centerx, b_rec.centery,
+        texte(surf, "C : Reconnecter", b_rec.centerx, b_rec.centery,
               FB, C_ROUGE, ancre="center")
         boutons["reconnecter"] = b_rec
     else:
@@ -405,50 +412,96 @@ def draw_commandes(surf, etat, boutons):
 # =============================================================
 # ALARMES
 # =============================================================
-def draw_alarmes(surf, etat):
+def tronquer(txt, font, largeur):
+    """Raccourcit un texte avec « … » pour qu'il tienne dans `largeur` pixels."""
+    if font.size(txt)[0] <= largeur:
+        return txt
+    while txt and font.size(txt + "…")[0] > largeur:
+        txt = txt[:-1]
+    return txt + "…"
+
+
+def heure(instant):
+    return datetime.fromtimestamp(instant).strftime("%H:%M:%S")
+
+
+def draw_alarmes(surf, etat, boutons):
     zone = pygame.Rect(880, 96, 312, 616)
     panneau(surf, zone, C_PANNEAU2)
 
-    alarmes  = etat.get("alarmes", [])
-    c_titre  = C_ROUGE if alarmes else C_ACCENT2
+    affichees = _alarmes.alarmes_affichees()
+    a_acquitter = sum(1 for a in affichees if not a["acquittee"])
+    actives = sum(1 for a in affichees if a["active"])
+    c_titre = C_ROUGE if a_acquitter else (C_ORANGE_CLAIR if actives else C_ACCENT2)
     pygame.draw.rect(surf, c_titre,
                      pygame.Rect(880, 96, 4, 616), border_radius=2)
 
-    texte(surf, f"Alarmes  ({len(alarmes)})",
-          zone.x+14, zone.y+10, FB, c_titre)
+    texte(surf, f"Alarmes  ({actives})", zone.x+14, zone.y+10, FB, c_titre)
+    if a_acquitter:
+        texte(surf, f"{a_acquitter} à acquitter", zone.right-14, zone.y+12,
+              FT, C_ROUGE, ancre="topright")
 
-    if not alarmes:
-        pygame.draw.circle(surf, C_VERT_FONCE,
-                           (zone.centerx, zone.centery-40), 32)
-        pygame.draw.circle(surf, C_ACCENT2,
-                           (zone.centerx, zone.centery-40), 32, width=2)
-        texte(surf, "✓", zone.centerx, zone.centery-40,
-              FG, C_ACCENT2, ancre="center")
-        texte(surf, "Aucune alarme active",
-              zone.centerx, zone.centery+4,
-              FM, C_ACCENT2, ancre="midtop")
-        texte(surf, "Système nominal",
-              zone.centerx, zone.centery+28,
-              FT, C_GRIS, ancre="midtop")
+    # --- Alarmes affichées : non acquittées d'abord ---
+    liste = pygame.Rect(zone.x+8, zone.y+38, zone.w-16, 5*48)
+    if not affichees:
+        texte(surf, "Aucune alarme active", liste.centerx, liste.centery-14,
+              FM, C_ACCENT2, ancre="center")
+        texte(surf, "Système nominal", liste.centerx, liste.centery+10,
+              FT, C_GRIS, ancre="center")
     else:
-        y = zone.y + 40
-        for alm in alarmes:
-            r_alm = pygame.Rect(zone.x+8, y, zone.w-16, 36)
-            pygame.draw.rect(surf, C_ROUGE_FONCE, r_alm, border_radius=5)
-            pygame.draw.rect(surf, C_ROUGE, r_alm, width=1, border_radius=5)
-            texte(surf, f"⚠  {alm.replace('_',' ')}",
-                  r_alm.x+10, r_alm.centery, FT, C_ROUGE, ancre="midleft")
-            y += 44
-            if y > zone.bottom - 50:
-                break
+        y = liste.y
+        for alarme in affichees[:5]:
+            r_alm = pygame.Rect(liste.x, y, liste.w, 42)
+            if not alarme["acquittee"]:
+                # Non acquittée : fond rouge et bord vif, qui clignote
+                clignote = int(time.time() * 2) % 2 == 0
+                pygame.draw.rect(surf, C_ROUGE_FONCE, r_alm, border_radius=5)
+                pygame.draw.rect(surf, C_ROUGE if clignote else C_BORDURE2,
+                                 r_alm, width=2, border_radius=5)
+                c_txt = C_BLANC
+            else:
+                pygame.draw.rect(surf, C_PANNEAU, r_alm, border_radius=5)
+                pygame.draw.rect(surf, C_ROUGE_FONCE, r_alm, width=1, border_radius=5)
+                c_txt = C_ROUGE
+            texte(surf, tronquer(alarme["libelle"], FT, r_alm.w-20),
+                  r_alm.x+10, r_alm.y+5, FT, c_txt)
+            if alarme["active"]:
+                detail = f"depuis {heure(alarme['debut'])}"
+                detail += ", acquittée" if alarme["acquittee"] else ""
+            else:
+                detail = f"apparue à {heure(alarme['debut'])}, terminée : à acquitter"
+            texte(surf, detail, r_alm.x+10, r_alm.y+23, FT2, C_GRIS)
+            y += 48
+        if len(affichees) > 5:
+            texte(surf, f"+ {len(affichees) - 5} autre(s)", liste.right, liste.bottom-4,
+                  FT2, C_GRIS, ancre="topright")
 
-    pygame.draw.line(surf, C_BORDURE,
-                     (zone.x+10, zone.bottom-52),
-                     (zone.right-10, zone.bottom-52), 1)
-    msg = "⚠ ALARME PRIORITAIRE" if alarmes else "● Surveillance active"
-    mc  = C_ROUGE if alarmes else C_ACCENT2
-    texte(surf, msg, zone.centerx, zone.bottom-38,
-          FM, mc, ancre="midtop")
+    # --- Acquittement ---
+    b_acq = pygame.Rect(zone.x+8, liste.bottom+12, zone.w-16, 34)
+    bouton(surf, b_acq, "K : Acquitter les alarmes", C_ROUGE_FONCE, C_BLANC, a_acquitter > 0)
+    boutons["acquitter"] = b_acq
+
+    # --- Journal des événements ---
+    y = b_acq.bottom + 16
+    pygame.draw.line(surf, C_BORDURE, (zone.x+10, y), (zone.right-10, y), 1)
+    texte(surf, "Journal", zone.x+14, y+8, FB, C_GRIS)
+    y += 34
+    couleurs = {
+        GestionnaireAlarmes.APPARITION:   (C_ROUGE, "début"),
+        GestionnaireAlarmes.ACQUITTEMENT: (C_JAUNE, "acq."),
+        GestionnaireAlarmes.DISPARITION:  (C_ACCENT2, "fin"),
+    }
+    lignes = (zone.bottom - 12 - y) // 19
+    evenements = _alarmes.journal(lignes)
+    if not evenements:
+        texte(surf, "Aucun événement depuis le lancement.", zone.x+14, y, FT, C_GRIS_FONCE)
+    for instant, evenement, code in evenements:
+        couleur, signe = couleurs[evenement]
+        texte(surf, heure(instant), zone.x+14, y, FT2, C_GRIS)
+        texte(surf, signe, zone.x+86, y, FT2, couleur)
+        texte(surf, tronquer(libelle(code), FT2, zone.right-14-(zone.x+128)),
+              zone.x+128, y, FT2, C_BLANC if evenement == GestionnaireAlarmes.APPARITION else C_GRIS)
+        y += 19
 
 # =============================================================
 # SAISIE DÉBIT
@@ -467,7 +520,7 @@ def draw_saisie(surf, titre_saisie, valeur_saisie, message_erreur):
     texte(surf, titre_saisie, dlg.centerx, titre_r.centery,
           FB, C_ACCENT, ancre="center")
 
-    texte(surf, "Entrer la nouvelle valeur (0 – 500) :",
+    texte(surf, f"Entrer la nouvelle valeur ({DEBIT_MIN} – {DEBIT_MAX}) :",
           dlg.centerx, dlg.y+50, FT, C_GRIS, ancre="midtop")
 
     champ = pygame.Rect(dlg.centerx-90, dlg.y+76, 180, 38)
@@ -477,55 +530,99 @@ def draw_saisie(surf, titre_saisie, valeur_saisie, message_erreur):
           FG, C_BLANC, ancre="center")
 
     if message_erreur:
-        texte(surf, f"✗  {message_erreur}",
+        texte(surf, message_erreur,
               dlg.centerx, dlg.y+126, FT, C_ROUGE, ancre="midtop")
     else:
-        texte(surf, "↵ Entrée : valider      Échap : annuler",
+        texte(surf, "Entrée : valider    Échap : annuler    A : arrêt d'urgence",
               dlg.centerx, dlg.y+126, FT, C_GRIS, ancre="midtop")
 
 # =============================================================
-# Commandes Modbus
+# Commandes opérateur
 # =============================================================
+NOMS_DEBIT = {"debit1": "D1", "debit2": "D2", "debit3": "D3"}
+TITRES_SAISIE = {
+    "debit1": "Modifier DEBIT_1 — Jus orange",
+    "debit2": "Modifier DEBIT_2 — Jus pomme",
+    "debit3": "Modifier DEBIT_3 — Sortie",
+}
+
+
 def envoyer_commande(action, etat, saisie=None):
+    """
+    Envoie une commande à l'automate.
+    Retourne (succès, message) : le message est affiché à l'opérateur.
+    """
     if not etat.get("communication_ok", False):
-        return "Communication perdue — commande bloquée"
+        return False, "Communication perdue : commande non envoyée"
 
     if action == "demarrer":
         ok = mb.ecrire_bit(FORC_MAR, True)
-        return None if ok else "Échec commande DÉMARRER"
+        return ok, "Démarrage envoyé" if ok else "Démarrage non transmis à l'automate"
 
-    elif action == "arret":
+    if action == "arret":
         ok = mb.ecrire_bit(FORC_ARR, True)
-        return None if ok else "Échec commande ARRÊT"
+        return ok, "Arrêt d'urgence envoyé" if ok else "Arrêt d'urgence NON transmis : réessayer"
 
-    elif action == "reset":
-        mb.ecrire_bit(FORC_MAR, False)
-        ok = mb.ecrire_bit(FORC_ARR, False)
-        reinitialiser_alarmes()
-        return None if ok else "Échec commande RESET"
+    if action == "reset":
+        ok = mb.ecrire_bit(FORC_MAR, False) and mb.ecrire_bit(FORC_ARR, False)
+        if ok:
+            reinitialiser_alarmes()
+        return ok, "Reset envoyé" if ok else "Reset non transmis à l'automate"
 
-    elif action in ("debit1", "debit2", "debit3") and saisie is not None:
+    if action in NOMS_DEBIT and saisie is not None:
         ok_val, res = valider_debit(saisie)
         if not ok_val:
-            return res
+            return False, res
         adresses = {"debit1": DEBIT_1, "debit2": DEBIT_2, "debit3": DEBIT_3}
         ok = mb.ecrire_registre(adresses[action], res)
-        return None if ok else "Échec écriture débit"
+        nom = NOMS_DEBIT[action]
+        return ok, f"{nom} réglé à {res}" if ok else f"{nom} non transmis à l'automate"
 
-    return None
+    return False, "Commande inconnue"
+
+
+def signaler(ok, message):
+    global _message
+    _message = (message, ok, time.time())
+
+
+def executer(action, etat):
+    """Exécute une action opérateur hors saisie et affiche son résultat."""
+    if action == "acquitter":
+        nombre = _alarmes.acquitter()
+        signaler(True, f"{nombre} alarme(s) acquittée(s)" if nombre else "Aucune alarme à acquitter")
+    elif action == "reconnecter":
+        ok = mb.tenter_reconnexion()
+        signaler(ok, "Reconnecté à l'automate" if ok else "Reconnexion impossible")
+    else:
+        signaler(*envoyer_commande(action, etat))
+
 
 # =============================================================
 # BOUCLE PRINCIPALE
 # =============================================================
+TOUCHES = {
+    pygame.K_m: "demarrer",
+    pygame.K_a: "arret",
+    pygame.K_r: "reset",
+    pygame.K_k: "acquitter",
+    pygame.K_c: "reconnecter",
+    pygame.K_1: "debit1", pygame.K_KP1: "debit1",
+    pygame.K_2: "debit2", pygame.K_KP2: "debit2",
+    pygame.K_3: "debit3", pygame.K_KP3: "debit3",
+}
+BOUTONS = ("demarrer", "arret", "reset", "acquitter", "reconnecter",
+           "debit1", "debit2", "debit3", "quitter")
+
+
 def main():
     global _running
 
     print("[Supervision] Connexion Modbus...")
     ok = mb.connecter()
-    print("  ✓ Connecté" if ok else "  ✗ Mode dégradé")
+    print("  Connecté" if ok else "  Mode dégradé : automate injoignable")
 
-    gh = GestionnaireHistorique(intervalle=1.0)
-    gh._fichier = nom_fichier_historique()
+    gh = GestionnaireHistorique()
     gh.init()
 
     t = threading.Thread(target=thread_modbus, args=(gh,), daemon=True)
@@ -533,14 +630,13 @@ def main():
 
     ecran   = pygame.display.set_mode((LARGEUR, HAUTEUR))
     pygame.display.set_caption(
-        "Supervision — Production de jus — Modbus TCP 127.0.0.1:9502")
+        f"Supervision — Production de jus — Modbus TCP {mb.adresse_serveur()}")
     horloge = pygame.time.Clock()
 
     boutons        = {}
     saisie_active  = None
     valeur_saisie  = ""
     message_erreur = ""
-    titre_saisie   = ""
 
     etat_vide = {
         "communication_ok": False, "phase": PHASE_COMM_PERDUE,
@@ -552,6 +648,20 @@ def main():
         "embouteillage": False, "forc_mar": False, "forc_arr": False,
         "cycles": 0,
     }
+
+    def declencher(action, etat):
+        """Ouvre la saisie d'un débit, quitte, ou exécute directement l'action."""
+        nonlocal saisie_active, valeur_saisie, message_erreur
+        global _running
+        if action == "quitter":
+            _running = False
+        elif action in NOMS_DEBIT:
+            if not etat.get("communication_ok", False):
+                signaler(False, "Communication perdue : commande non envoyée")
+                return
+            saisie_active, valeur_saisie, message_erreur = action, "", ""
+        else:
+            executer(action, etat)
 
     while _running:
         horloge.tick(FPS)
@@ -567,80 +677,34 @@ def main():
             elif event.type == pygame.KEYDOWN:
 
                 if saisie_active:
-                    if event.key == pygame.K_ESCAPE:
-                        saisie_active  = None
-                        valeur_saisie  = ""
-                        message_erreur = ""
-                    elif event.key == pygame.K_RETURN:
-                        err = envoyer_commande(saisie_active, etat, valeur_saisie)
-                        if err:
-                            message_erreur = err
+                    if event.key == pygame.K_a:
+                        # L'arrêt d'urgence reste disponible pendant la saisie
+                        executer("arret", etat)
+                    elif event.key == pygame.K_ESCAPE:
+                        saisie_active, valeur_saisie, message_erreur = None, "", ""
+                    elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                        ok, message = envoyer_commande(saisie_active, etat, valeur_saisie)
+                        if ok:
+                            signaler(True, message)
+                            saisie_active, valeur_saisie, message_erreur = None, "", ""
                         else:
-                            saisie_active  = None
-                            valeur_saisie  = ""
-                            message_erreur = ""
+                            message_erreur = message
                     elif event.key == pygame.K_BACKSPACE:
                         valeur_saisie  = valeur_saisie[:-1]
                         message_erreur = ""
-                    elif event.unicode.isprintable():
+                    elif event.unicode.isdigit() and len(valeur_saisie) < 4:
                         valeur_saisie += event.unicode
                         message_erreur = ""
-                else:
-                    k = event.key
-                    if k in (pygame.K_q, pygame.K_ESCAPE):
-                        _running = False
-                    elif k == pygame.K_m:
-                        envoyer_commande("demarrer", etat)
-                    elif k == pygame.K_a:
-                        envoyer_commande("arret", etat)
-                    elif k == pygame.K_r:
-                        envoyer_commande("reset", etat)
-                    elif k == pygame.K_c:
-                        mb.tenter_reconnexion()
-                    elif k in (pygame.K_1, pygame.K_KP1):
-                        saisie_active  = "debit1"
-                        titre_saisie   = "Modifier DEBIT_1 — Jus orange"
-                        valeur_saisie  = ""
-                        message_erreur = ""
-                    elif k in (pygame.K_2, pygame.K_KP2):
-                        saisie_active  = "debit2"
-                        titre_saisie   = "Modifier DEBIT_2 — Jus pomme"
-                        valeur_saisie  = ""
-                        message_erreur = ""
-                    elif k in (pygame.K_3, pygame.K_KP3):
-                        saisie_active  = "debit3"
-                        titre_saisie   = "Modifier DEBIT_3 — Sortie"
-                        valeur_saisie  = ""
-                        message_erreur = ""
+                elif event.key in (pygame.K_q, pygame.K_ESCAPE):
+                    _running = False
+                elif event.key in TOUCHES:
+                    declencher(TOUCHES[event.key], etat)
 
-            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-                pos = event.pos
-                if not saisie_active:
-                    if boutons.get("demarrer",    pygame.Rect(0,0,0,0)).collidepoint(pos):
-                        envoyer_commande("demarrer", etat)
-                    elif boutons.get("arret",     pygame.Rect(0,0,0,0)).collidepoint(pos):
-                        envoyer_commande("arret", etat)
-                    elif boutons.get("reset",     pygame.Rect(0,0,0,0)).collidepoint(pos):
-                        envoyer_commande("reset", etat)
-                    elif boutons.get("quitter",   pygame.Rect(0,0,0,0)).collidepoint(pos):
-                        _running = False
-                    elif boutons.get("reconnecter", pygame.Rect(0,0,0,0)).collidepoint(pos):
-                        mb.tenter_reconnexion()
-                    elif boutons.get("debit1",    pygame.Rect(0,0,0,0)).collidepoint(pos):
-                        saisie_active  = "debit1"
-                        titre_saisie   = "Modifier DEBIT_1 — Jus orange"
-                        valeur_saisie  = ""
-                        message_erreur = ""
-                    elif boutons.get("debit2",    pygame.Rect(0,0,0,0)).collidepoint(pos):
-                        saisie_active  = "debit2"
-                        titre_saisie   = "Modifier DEBIT_2 — Jus pomme"
-                        valeur_saisie  = ""
-                        message_erreur = ""
-                    elif boutons.get("debit3",    pygame.Rect(0,0,0,0)).collidepoint(pos):
-                        saisie_active  = "debit3"
-                        titre_saisie   = "Modifier DEBIT_3 — Sortie"
-                        valeur_saisie  = ""
-                        message_erreur = ""
+            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1 and not saisie_active:
+                for nom in BOUTONS:
+                    if nom in boutons and boutons[nom].collidepoint(event.pos):
+                        declencher(nom, etat)
+                        break
 
         # Dessin
         ecran.fill(C_FOND)
@@ -648,10 +712,10 @@ def main():
         draw_procede(ecran, etat)
         draw_modbus(ecran, etat)
         draw_commandes(ecran, etat, boutons)
-        draw_alarmes(ecran, etat)
+        draw_alarmes(ecran, etat, boutons)
 
         if saisie_active:
-            draw_saisie(ecran, titre_saisie, valeur_saisie, message_erreur)
+            draw_saisie(ecran, TITRES_SAISIE[saisie_active], valeur_saisie, message_erreur)
 
         pygame.display.flip()
 

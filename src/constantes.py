@@ -60,7 +60,7 @@ PHASE_COMM_PERDUE      = "COMMUNICATION_PERDUE"
 # -------------------------------------------------------------
 # Historique CSV
 # -------------------------------------------------------------
-HISTORIQUE_FICHIER      = "historique.csv"
+HISTORIQUE_DOSSIER      = "historique"   # un fichier horodaté par lancement
 HISTORIQUE_INTERVALLE   = 1.0    # secondes entre deux lignes
 
 # -------------------------------------------------------------

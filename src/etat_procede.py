@@ -17,7 +17,7 @@ from src.constantes import (
     SUP_CONV1, SUP_CONV2, SUP_CONV3,
     DEBIT_1, DEBIT_2, DEBIT_3,
     SUP_NIV_C,
-    NIVEAU_MAX,
+    NIVEAU_MAX, DEBIT_MIN, DEBIT_MAX,
     PHASE_ARRET, PHASE_REMPLISSAGE, PHASE_EMBOUTEILLAGE,
     PHASE_ARRET_URGENCE, PHASE_INCOHERENT, PHASE_COMM_PERDUE
 )
@@ -71,38 +71,34 @@ def lire_etat():
         phase, alarmes
     """
 
-    # --- Lecture des coils ---
-    forc_mar    = mb.lire_bit(FORC_MAR)
-    forc_arr    = mb.lire_bit(FORC_ARR)
-    cyc_r       = mb.lire_bit(SUP_CYC_R)
-    cyc_v       = mb.lire_bit(SUP_CYC_V)
-    cyc_m       = mb.lire_bit(SUP_CYC_M)
-    conv1       = mb.lire_bit(SUP_CONV1)
-    conv2       = mb.lire_bit(SUP_CONV2)
-    conv3       = mb.lire_bit(SUP_CONV3)
-
-    # --- Lecture des registres ---
-    niveau      = mb.lire_registre(SUP_NIV_C)
-    debit_1     = mb.lire_registre(DEBIT_1)
-    debit_2     = mb.lire_registre(DEBIT_2)
-    debit_3     = mb.lire_registre(DEBIT_3)
+    # --- Lectures groupées : 3 requêtes au lieu de 12 ---
+    # Les variables d'une même plage sont lues au même instant :
+    # l'état affiché ne mélange jamais deux cycles de l'automate.
+    commandes = mb.lire_bits(FORC_MAR, FORC_ARR - FORC_MAR + 1)          # 201–202
+    cycle     = mb.lire_bits(SUP_CYC_R, SUP_CONV3 - SUP_CYC_R + 1)       # 300–305
+    registres = mb.lire_registres(DEBIT_1, SUP_NIV_C - DEBIT_1 + 1)      # 11–30
 
     # --- Vérification de communication ---
-    # Si l'une des lectures critiques échoue → communication perdue
-    lectures_critiques = [cyc_m, cyc_r, cyc_v, niveau]
-    if any(v is None for v in lectures_critiques):
+    # Une plage illisible suffit : on ne complète jamais avec des valeurs
+    # par défaut, qui pourraient par exemple masquer un arrêt d'urgence.
+    if commandes is None or cycle is None or registres is None:
         return _etat_communication_perdue()
 
-    # --- Valeurs par défaut pour les lectures non critiques ---
-    # (débits et conv peuvent échouer sans bloquer l'affichage)
-    forc_mar = forc_mar if forc_mar is not None else False
-    forc_arr = forc_arr if forc_arr is not None else False
-    conv1    = conv1    if conv1    is not None else False
-    conv2    = conv2    if conv2    is not None else False
-    conv3    = conv3    if conv3    is not None else False
-    debit_1  = debit_1  if debit_1  is not None else 0
-    debit_2  = debit_2  if debit_2  is not None else 0
-    debit_3  = debit_3  if debit_3  is not None else 0
+    def bit(adresse, base, valeurs):
+        return valeurs[adresse - base]
+
+    forc_mar = bit(FORC_MAR, FORC_MAR, commandes)
+    forc_arr = bit(FORC_ARR, FORC_MAR, commandes)
+    cyc_r    = bit(SUP_CYC_R, SUP_CYC_R, cycle)
+    cyc_v    = bit(SUP_CYC_V, SUP_CYC_R, cycle)
+    cyc_m    = bit(SUP_CYC_M, SUP_CYC_R, cycle)
+    conv1    = bit(SUP_CONV1, SUP_CYC_R, cycle)
+    conv2    = bit(SUP_CONV2, SUP_CYC_R, cycle)
+    conv3    = bit(SUP_CONV3, SUP_CYC_R, cycle)
+    debit_1  = registres[DEBIT_1 - DEBIT_1]
+    debit_2  = registres[DEBIT_2 - DEBIT_1]
+    debit_3  = registres[DEBIT_3 - DEBIT_1]
+    niveau   = registres[SUP_NIV_C - DEBIT_1]
 
     # --- Calcul du niveau en pourcentage ---
     niveau_pct = round((niveau / NIVEAU_MAX) * 100, 1)
@@ -218,10 +214,10 @@ def valider_debit(valeur):
         return False, f"Valeur '{valeur}' invalide : doit être un entier"
 
     # Vérification des bornes
-    if valeur_int < 0:
-        return False, f"Valeur {valeur_int} refusée : doit être >= 0"
+    if valeur_int < DEBIT_MIN:
+        return False, f"Valeur {valeur_int} refusée : doit être >= {DEBIT_MIN}"
 
-    if valeur_int > 500:
-        return False, f"Valeur {valeur_int} refusée : doit être <= 500"
+    if valeur_int > DEBIT_MAX:
+        return False, f"Valeur {valeur_int} refusée : doit être <= {DEBIT_MAX}"
 
     return True, valeur_int

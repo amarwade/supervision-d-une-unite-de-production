@@ -2,14 +2,18 @@
 # historique.py
 # Enregistrement périodique de l'état du procédé en CSV
 #
-# Rôle : créer le fichier historique.csv au démarrage et
-# écrire une ligne par seconde avec l'état complet.
+# Chaque lancement crée un nouveau fichier horodaté dans le
+# dossier historique/, puis une ligne est ajoutée environ toutes
+# les secondes sans bloquer la boucle principale.
 #
 # Colonnes :
 #   time, phase, level, level_pct, d1, d2, d3, p1, p2, p3, alarms
 #
 # Usage :
-#   from src.historique import init_csv, enregistrer_ligne
+#   gh = GestionnaireHistorique()
+#   gh.init()
+#   while True:
+#       gh.enregistrer_si_besoin(etat)
 # =============================================================
 
 import csv
@@ -17,153 +21,75 @@ import os
 import time
 from datetime import datetime
 
-from src.constantes import HISTORIQUE_FICHIER
+from src.constantes import HISTORIQUE_DOSSIER, HISTORIQUE_INTERVALLE
 
 
-# =============================================================
-# Colonnes du fichier CSV
-# =============================================================
 COLONNES = [
-    "time",
-    "phase",
-    "level",
-    "level_pct",
-    "d1",
-    "d2",
-    "d3",
-    "p1",
-    "p2",
-    "p3",
-    "alarms"
+    "time", "phase", "level", "level_pct",
+    "d1", "d2", "d3", "p1", "p2", "p3", "alarms",
 ]
 
 
-# =============================================================
-# Initialisation du fichier CSV
-# =============================================================
-
-def init_csv():
-    """
-    Crée le fichier historique.csv avec l'en-tête.
-    Si le fichier existe déjà, il est écrasé.
-
-    Retourne :
-        True  si le fichier est créé avec succès
-        False si une erreur survient
-    """
-    try:
-        with open(HISTORIQUE_FICHIER, mode="w", newline="", encoding="utf-8") as f:
-            writer = csv.DictWriter(f, fieldnames=COLONNES)
-            writer.writeheader()
-        print(f"[HISTORIQUE] Fichier créé : {HISTORIQUE_FICHIER}")
-        return True
-    except Exception as e:
-        print(f"[HISTORIQUE] Erreur création fichier : {e}")
-        return False
+def nom_fichier_horodate(dossier=HISTORIQUE_DOSSIER, maintenant=None):
+    """historique/historique_AAAA-MM-JJ_HHhMM-SS.csv : jamais deux fois le même nom."""
+    maintenant = maintenant or datetime.now()
+    return os.path.join(dossier, f"historique_{maintenant.strftime('%Y-%m-%d_%Hh%M-%S')}.csv")
 
 
-# =============================================================
-# Enregistrement d'une ligne
-# =============================================================
+def ligne_csv(etat, maintenant=None):
+    """Convertit un état du procédé en ligne CSV."""
+    maintenant = maintenant or datetime.now()
+    return {
+        "time"      : maintenant.strftime("%Y-%m-%d %H:%M:%S"),
+        "phase"     : etat.get("phase", "INCONNU"),
+        "level"     : etat.get("niveau", 0),
+        "level_pct" : etat.get("niveau_pct", 0.0),
+        "d1"        : etat.get("debit_1", 0),
+        "d2"        : etat.get("debit_2", 0),
+        "d3"        : etat.get("debit_3", 0),
+        "p1"        : int(etat.get("p1", False)),
+        "p2"        : int(etat.get("p2", False)),
+        "p3"        : int(etat.get("p3", False)),
+        "alarms"    : "|".join(etat.get("alarmes", [])) or "none",
+    }
 
-def enregistrer_ligne(etat):
-    """
-    Écrit une ligne dans le fichier CSV à partir de l'état courant.
-
-    Paramètre :
-        etat : dict — retourné par lire_etat()
-
-    La ligne n'est pas écrite si :
-        - le fichier n'existe pas
-        - une erreur d'écriture survient (pas de plantage)
-    """
-    try:
-        ligne = {
-            "time"      : datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "phase"     : etat.get("phase", "INCONNU"),
-            "level"     : etat.get("niveau", 0),
-            "level_pct" : etat.get("niveau_pct", 0.0),
-            "d1"        : etat.get("debit_1", 0),
-            "d2"        : etat.get("debit_2", 0),
-            "d3"        : etat.get("debit_3", 0),
-            "p1"        : int(etat.get("p1", False)),
-            "p2"        : int(etat.get("p2", False)),
-            "p3"        : int(etat.get("p3", False)),
-            "alarms"    : "|".join(etat.get("alarmes", [])) or "none",
-        }
-
-        with open(HISTORIQUE_FICHIER, mode="a", newline="", encoding="utf-8") as f:
-            writer = csv.DictWriter(f, fieldnames=COLONNES)
-            writer.writerow(ligne)
-
-    except Exception as e:
-        print(f"[HISTORIQUE] Erreur écriture : {e}")
-
-
-# =============================================================
-# Gestionnaire de timing (évite de bloquer la boucle principale)
-# =============================================================
 
 class GestionnaireHistorique:
-    """
-    Gère l'intervalle d'enregistrement sans bloquer la boucle.
+    """Écrit l'historique CSV à intervalle régulier, sans bloquer la boucle."""
 
-    Usage dans la boucle principale :
-        gh = GestionnaireHistorique()
-        gh.init()
-        while True:
-            etat = lire_etat()
-            gh.enregistrer_si_besoin(etat)
-    """
-
-    def __init__(self, intervalle=1.0):
+    def __init__(self, fichier=None, intervalle=HISTORIQUE_INTERVALLE, horloge=time.time):
+        self.fichier       = fichier or nom_fichier_horodate()
         self._intervalle   = intervalle
-        self._derniere_maj = 0.0
-        self._fichier      = HISTORIQUE_FICHIER   # peut être surchargé
+        self._horloge      = horloge
+        self._derniere_maj = None
 
     def init(self):
-        """Initialise le fichier CSV. À appeler une seule fois au démarrage."""
+        """Crée le fichier avec son en-tête. À appeler une seule fois au démarrage."""
         try:
-            with open(self._fichier, mode="w", newline="", encoding="utf-8") as f:
-                import csv
-                writer = csv.DictWriter(f, fieldnames=COLONNES)
-                writer.writeheader()
-            print(f"[HISTORIQUE] Fichier créé : {self._fichier}")
+            dossier = os.path.dirname(self.fichier)
+            if dossier:
+                os.makedirs(dossier, exist_ok=True)
+            with open(self.fichier, mode="w", newline="", encoding="utf-8") as f:
+                csv.DictWriter(f, fieldnames=COLONNES).writeheader()
+            print(f"[HISTORIQUE] Fichier créé : {self.fichier}")
             return True
-        except Exception as e:
+        except OSError as e:
             print(f"[HISTORIQUE] Erreur création fichier : {e}")
             return False
 
     def enregistrer_si_besoin(self, etat):
-        """
-        Enregistre une ligne CSV si l'intervalle est écoulé.
-        À appeler à chaque itération de la boucle principale.
-        Non bloquant.
-        """
-        maintenant = time.time()
-        if maintenant - self._derniere_maj >= self._intervalle:
-            self._enregistrer(etat)
-            self._derniere_maj = maintenant
+        """Ajoute une ligne si l'intervalle est écoulé. Retourne True si une ligne a été écrite."""
+        maintenant = self._horloge()
+        if self._derniere_maj is not None and maintenant - self._derniere_maj < self._intervalle:
+            return False
+        self._derniere_maj = maintenant
+        return self.enregistrer(etat)
 
-    def _enregistrer(self, etat):
+    def enregistrer(self, etat):
         try:
-            from datetime import datetime
-            import csv
-            ligne = {
-                "time"      : datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                "phase"     : etat.get("phase", "INCONNU"),
-                "level"     : etat.get("niveau", 0),
-                "level_pct" : etat.get("niveau_pct", 0.0),
-                "d1"        : etat.get("debit_1", 0),
-                "d2"        : etat.get("debit_2", 0),
-                "d3"        : etat.get("debit_3", 0),
-                "p1"        : int(etat.get("p1", False)),
-                "p2"        : int(etat.get("p2", False)),
-                "p3"        : int(etat.get("p3", False)),
-                "alarms"    : "|".join(etat.get("alarmes", [])) or "none",
-            }
-            with open(self._fichier, mode="a", newline="", encoding="utf-8") as f:
-                writer = csv.DictWriter(f, fieldnames=COLONNES)
-                writer.writerow(ligne)
-        except Exception as e:
+            with open(self.fichier, mode="a", newline="", encoding="utf-8") as f:
+                csv.DictWriter(f, fieldnames=COLONNES).writerow(ligne_csv(etat))
+            return True
+        except OSError as e:
             print(f"[HISTORIQUE] Erreur écriture : {e}")
+            return False

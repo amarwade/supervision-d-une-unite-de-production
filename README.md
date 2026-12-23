@@ -1,50 +1,48 @@
 # Supervision d'une unité de production de jus
 
-Application Python de supervision industrielle pour une unité simulée de production de jus. Elle communique avec un automate Modbus TCP, affiche le procédé dans une interface Pygame, permet les commandes opérateur, surveille les alarmes et conserve un historique CSV.
+[![Tests](https://github.com/amarwade/supervision-d-une-unite-de-production/actions/workflows/tests.yml/badge.svg)](https://github.com/amarwade/supervision-d-une-unite-de-production/actions/workflows/tests.yml)
 
-Projet réalisé dans le cadre du cours **Réseaux industriels et supervision — EILCO ING1**.
+Application Python de supervision industrielle pour une unité simulée de production de jus. Elle communique avec un automate en Modbus TCP, affiche le procédé dans une interface Pygame, transmet les commandes de l'opérateur, gère les alarmes et conserve un historique CSV.
+
+Projet réalisé dans le cadre du cours **Réseaux industriels et supervision — EILCO ING1**. L'automate simulé (`automate_jus_visuel.py`) est fourni par le sujet et n'est pas modifié.
 
 ## Fonctionnalités
 
-- Serveur Modbus TCP simulant une unité de production de jus
-- Interface graphique opérateur temps réel avec Pygame
+- Interface opérateur temps réel : phases, pompes, tuyaux, niveau de cuve et variables Modbus
+- Commandes démarrage, arrêt d'urgence, reset et réglage des débits, avec un retour affiché pour chaque commande (envoyée ou non transmise)
+- Sept alarmes, dont une alarme temporelle (niveau bloqué)
+- Alarmes horodatées, acquittement par l'opérateur et journal des événements
+- Mode dégradé en cas de perte de communication, reconnexion automatique ou manuelle
+- Compteur de cycles et historique CSV horodaté
 - Interface terminal de diagnostic
-- Lecture des coils et des registres Modbus
-- Visualisation des phases, pompes, tuyaux et niveau de cuve
-- Commandes démarrage, arrêt d'urgence, reset et réglage des débits
-- Détection de sept alarmes, dont une alarme temporelle
-- Mode dégradé et reconnexion automatique ou manuelle
-- Compteur de cycles et horodatage
-- Export d'un historique horodaté au format CSV
-- Couche Modbus, modèle d'état, alarmes et historique séparés
+- Couches séparées : Modbus, modèle d'état, alarmes, historique
+- 59 tests automatisés (pytest), exécutés par GitHub Actions à chaque push
 
 ## Prérequis
 
 - Python 3.12 recommandé
-- Pygame
-- pyModbusTCP
 
 ```powershell
-python -m pip install pygame pyModbusTCP
+python -m pip install -r requirements.txt
 ```
 
 ## Démarrage
 
-Laisser le terminal de lancement sur la racine du projet.
+Laisser le terminal sur la racine du projet.
 
-1. Dans le premier terminal, lancer l'automate simulé :
+1. Dans un premier terminal, lancer l'automate simulé :
 
 ```powershell
 python automate_jus_visuel.py
 ```
 
-2. Dans le second terminal, lancer la supervision graphique :
+2. Dans un second terminal, lancer la supervision graphique :
 
 ```powershell
 python supervision_graphique.py
 ```
 
-La supervision utilise le serveur Modbus TCP sur `127.0.0.1:9502`.
+La supervision utilise le serveur Modbus TCP `127.0.0.1:9502` (voir `src/constantes.py`).
 
 Une interface terminal de diagnostic est également disponible :
 
@@ -59,15 +57,18 @@ python supervision_terminal.py
 | Action | Clavier | Bouton |
 |---|---:|---|
 | Démarrer le cycle | `M` | Démarrer |
-| Arrêt d'urgence | `A` | Arrêt d'urgence |
+| Arrêt d'urgence | `A` | Arrêt URG. |
 | Reset de l'arrêt | `R` | Reset |
+| Acquitter les alarmes | `K` | Acquitter les alarmes |
 | Modifier D1 — jus orange | `1` | D1 |
 | Modifier D2 — jus pomme | `2` | D2 |
 | Modifier D3 — sortie | `3` | D3 |
 | Reconnexion | `C` | Reconnecter |
 | Quitter | `Q` ou `Échap` | Quitter |
 
-Les débits acceptés sont des entiers compris entre `0` et `500`.
+- Les débits acceptés sont des entiers compris entre `0` et `500`.
+- L'arrêt d'urgence (`A`) reste disponible pendant la saisie d'un débit.
+- Le résultat de chaque commande s'affiche sous les boutons pendant quelques secondes. Si l'automate ne répond pas, l'opérateur le voit tout de suite.
 
 ### Interface terminal
 
@@ -85,23 +86,26 @@ Les débits acceptés sont des entiers compris entre `0` et `500`.
 
 ```text
 .
-|-- automate_jus_visuel.py       Simulateur graphique et serveur Modbus TCP
+|-- automate_jus_visuel.py       Automate simulé et serveur Modbus TCP (fourni)
 |-- supervision_graphique.py     Interface opérateur Pygame
 |-- supervision_terminal.py      Interface de diagnostic en terminal
 |-- src/
 |   |-- constantes.py            Adresses, limites et constantes du procédé
 |   |-- modbus_client.py         Connexion et accès Modbus TCP
 |   |-- etat_procede.py          Construction de l'état et validation des débits
-|   |-- alarmes.py               Alarmes instantanées et temporelles
-|   `-- historique.py            Gestionnaire d'enregistrement CSV
-|-- test/
-|   |-- test_modbus.py
-|   |-- test_etat.py
-|   |-- test_alarmes.py
-|   `-- test_historique.py
-|-- historique_YYYY-MM-DD_HHhMM.csv
-`-- README.md
+|   |-- alarmes.py               Détection des alarmes, acquittement et journal
+|   `-- historique.py            Enregistrement CSV
+|-- test/                        Tests pytest (serveur Modbus démarré automatiquement)
+`-- historique/                  Historiques CSV générés (non versionnés)
 ```
+
+### Accès Modbus depuis deux threads
+
+La supervision lit l'automate dans un thread, pendant que l'interface envoie les commandes depuis la boucle principale. Le client pyModbusTCP ne protège pas son socket : deux requêtes simultanées mélangent leurs trames. Tous les échanges passent donc par un verrou unique dans `modbus_client.py`. Un test de régression lance lectures et écritures en parallèle et vérifie qu'aucune n'échoue.
+
+### Lecture groupée
+
+Chaque cycle de lecture envoie trois requêtes : les deux bits de commande (201–202), les six bits d'état (300–305) et les registres (11–30). Les valeurs d'une même plage sont donc lues au même instant. Si une plage est illisible, l'état passe en « communication perdue » : il n'est jamais complété par des valeurs par défaut, qui pourraient masquer un arrêt d'urgence.
 
 ## Adresses Modbus
 
@@ -139,37 +143,40 @@ Les adresses et limites sont centralisées dans [src/constantes.py](src/constant
 6. Pompe incohérente avec la phase
 7. Niveau bloqué pendant au moins cinq secondes
 
-En cas de perte de communication, les commandes sont bloquées et l'interface affiche explicitement l'état dégradé. La reconnexion est tentée automatiquement ; elle peut aussi être déclenchée avec `C` ou le bouton **Reconnecter**.
+Chaque alarme est horodatée à son apparition. Une alarme non acquittée est affichée en rouge et clignote. L'opérateur l'acquitte avec `K` ou le bouton **Acquitter les alarmes**. Une alarme brève qui disparaît avant d'avoir été acquittée reste affichée jusqu'à son acquittement, pour qu'un défaut passager ne passe pas inaperçu.
+
+Le journal, sous la liste des alarmes, note chaque événement avec son heure : début, acquittement, fin.
+
+En cas de perte de communication, les commandes sont bloquées et l'interface affiche l'état dégradé. La reconnexion est tentée automatiquement ; elle peut aussi être déclenchée avec `C` ou le bouton **Reconnecter**.
 
 ## Historique CSV
 
 La supervision graphique crée un nouveau fichier à chaque lancement :
 
 ```text
-historique_YYYY-MM-DD_HHhMM.csv
+historique/historique_AAAA-MM-JJ_HHhMM-SS.csv
 ```
 
-Une ligne est ajoutée chaque seconde environ avec :
-
-- l'heure
-- la phase
-- le niveau brut et en pourcentage
-- les trois débits
-- les états des pompes
-- les alarmes actives
+Une ligne est ajoutée chaque seconde environ avec l'heure, la phase, le niveau brut et en pourcentage, les trois débits, l'état des pompes et les alarmes actives.
 
 ## Tests
 
-Lancer l'automate dans un premier terminal, puis exécuter les scripts de test dans un second terminal.
-
 ```powershell
-python test\test_modbus.py
-python test\test_etat.py
-python test\test_alarmes.py
-python test\test_historique.py
+python -m pip install -r requirements-dev.txt
+python -m pytest
 ```
 
-Chaque script affiche ses résultats directement dans la console. Les tests utilisent le serveur local à `127.0.0.1:9502`.
+Il n'est pas nécessaire de lancer l'automate : les tests démarrent eux-mêmes un serveur Modbus TCP local sur un port libre. Ils couvrent :
+
+- la couche Modbus : lecture et écriture, lecture groupée, serveur injoignable, reconnexion et accès simultanés depuis deux threads ;
+- le modèle d'état : les sept règles de phase, la validation des débits et un cycle complet piloté avec l'automate du sujet (démarrage, remplissage, embouteillage, arrêt d'urgence, reset) ;
+- les alarmes : les sept détections, l'alarme temporelle avec une horloge simulée, l'acquittement et le journal ;
+- l'historique : contenu des lignes, cadence d'écriture et erreurs d'écriture.
+
+## Limites connues
+
+- Le compteur de cycles et le journal des alarmes repartent de zéro à chaque lancement.
+- Les seuils d'alarme se règlent dans `src/constantes.py`, pas depuis l'interface.
 
 ## Dépannage
 
@@ -185,8 +192,6 @@ Fermez l'autre simulateur ou l'application qui utilise le port 9502, puis relanc
 
 ### Le module Pygame ou pyModbusTCP est introuvable
 
-Réinstallez les dépendances :
-
 ```powershell
-python -m pip install --upgrade pygame pyModbusTCP
+python -m pip install --upgrade -r requirements.txt
 ```
